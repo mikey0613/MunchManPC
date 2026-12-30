@@ -1,8 +1,10 @@
 *********************************************************
 *                  M U N C H - M A N                    *
 *         BY:            JIM DRAMIS                     *
-*         DATE:          01/25/82                       *
+*         DATE:          01/25/1982                     *
 *         FILE NAME:     MUNCHRAM                       *
+*                                                       *
+*  NOTE: MAZE data is incorrect. Will build wrong.      *
 *********************************************************
        DEF  SFIRST,SLAST,SLOAD
 SLOAD
