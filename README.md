@@ -4,7 +4,9 @@ The Texas Instruments TI99/4a computer was my FIRST computer as a kid. it had th
 
 So far we're finding errors in the source where things don't seem to line up. The maze data was corrupted, and had to be rebuilt by hand. (Google Gemini gave me a nice Tile/Map editor set that helped find and correct the maze)
 
-It's a work in progress. I'm just doing it for the fun of it.
+Please note: This Game, it's graphics and original source code are all still Owned by Texas Instruments. 
+There was no infringement intended, just a long-time fan enjoying the game from his childhood.
 
+This is 100% done in Visual Basic 2022 on .net 9.0. This also makes it a Windows only release.
 
 ~Michael.
