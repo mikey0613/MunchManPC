@@ -144,9 +144,9 @@ Public Class GameForm
     Protected Overrides Sub OnKeyDown(e As KeyEventArgs)
         MyBase.OnKeyDown(e)
 
-        'If e.KeyCode = Keys.F12 AndAlso Not ShowingTitle Then : Using editor As New MazeEditorForm() : editor.ShowDialog(Me) : End Using : Me.Invalidate() : Return : End If
-        'If e.KeyCode = Keys.F11 AndAlso Not ShowingTitle Then : Using tileEd As New TileSpriteEditorForm() : tileEd.ShowDialog(Me) : End Using : Me.Invalidate() : Return : End If
-        'If e.KeyCode = Keys.F10 AndAlso Not ShowingTitle Then : Using engEd As New EnergizerEditorForm() : engEd.ShowDialog(Me) : End Using : Me.Invalidate() : Return : End If
+        If e.KeyCode = Keys.F12 AndAlso Not ShowingTitle Then : Using editor As New MazeEditorForm() : editor.ShowDialog(Me) : End Using : Me.Invalidate() : Return : End If
+        If e.KeyCode = Keys.F11 AndAlso Not ShowingTitle Then : Using tileEd As New TileSpriteEditorForm() : tileEd.ShowDialog(Me) : End Using : Me.Invalidate() : Return : End If
+        If e.KeyCode = Keys.F10 AndAlso Not ShowingTitle Then : Using engEd As New EnergizerEditorForm() : engEd.ShowDialog(Me) : End Using : Me.Invalidate() : Return : End If
 
         If ShowingTitle Then : HandleTitleKeyInput(e) : Return : End If
         If IsDemoMode Then : StopSound() : StartNewGame(demoMode:=False) : Return : End If
