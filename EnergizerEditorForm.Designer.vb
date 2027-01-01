@@ -22,8 +22,17 @@ Partial Class EnergizerEditorForm
     'Do not modify it using the code editor.
     <System.Diagnostics.DebuggerStepThrough()> _
     Private Sub InitializeComponent()
-        components = New System.ComponentModel.Container
-        Me.AutoScaleMode = System.Windows.Forms.AutoScaleMode.Font
-        Me.Text = "EnergizerEditorForm"
+        Dim resources As System.ComponentModel.ComponentResourceManager = New System.ComponentModel.ComponentResourceManager(GetType(EnergizerEditorForm))
+        SuspendLayout()
+        ' 
+        ' EnergizerEditorForm
+        ' 
+        AutoScaleDimensions = New SizeF(7F, 15F)
+        AutoScaleMode = AutoScaleMode.Font
+        ClientSize = New Size(284, 261)
+        Icon = CType(resources.GetObject("$this.Icon"), Icon)
+        Name = "EnergizerEditorForm"
+        Text = "EnergizerEditorForm"
+        ResumeLayout(False)
     End Sub
 End Class

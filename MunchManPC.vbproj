@@ -6,10 +6,15 @@
     <StartupObject>MunchManPC.My.MyApplication</StartupObject>
     <UseWindowsForms>true</UseWindowsForms>
     <MyType>WindowsForms</MyType>
+    <ApplicationIcon>MunchMan-BoxArt.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>
     <None Remove="TitleAnimator_old.vb.txt" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Include="MunchMan-BoxArt.ico" />
   </ItemGroup>
 
   <ItemGroup>
@@ -27,6 +32,9 @@
   </ItemGroup>
 
   <ItemGroup>
+    <None Update="MunchMan-BoxArt-v2.ico">
+      <CopyToOutputDirectory>Always</CopyToOutputDirectory>
+    </None>
     <None Update="munchman_source.txt">
       <CopyToOutputDirectory>Never</CopyToOutputDirectory>
     </None>

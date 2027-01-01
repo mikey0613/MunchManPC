@@ -22,8 +22,17 @@ Partial Class MazeEditorForm
     'Do not modify it using the code editor.
     <System.Diagnostics.DebuggerStepThrough()> _
     Private Sub InitializeComponent()
-        components = New System.ComponentModel.Container
-        Me.AutoScaleMode = System.Windows.Forms.AutoScaleMode.Font
-        Me.Text = "Form1"
+        Dim resources As System.ComponentModel.ComponentResourceManager = New System.ComponentModel.ComponentResourceManager(GetType(MazeEditorForm))
+        SuspendLayout()
+        ' 
+        ' MazeEditorForm
+        ' 
+        AutoScaleDimensions = New SizeF(7F, 15F)
+        AutoScaleMode = AutoScaleMode.Font
+        ClientSize = New Size(284, 261)
+        Icon = CType(resources.GetObject("$this.Icon"), Icon)
+        Name = "MazeEditorForm"
+        Text = "Form1"
+        ResumeLayout(False)
     End Sub
 End Class

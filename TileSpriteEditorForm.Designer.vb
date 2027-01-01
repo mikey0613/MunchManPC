@@ -23,6 +23,7 @@ Partial Class TileSpriteEditorForm
     <System.Diagnostics.DebuggerStepThrough()> _
     Private Sub InitializeComponent()
         components = New ComponentModel.Container()
+        Dim resources As System.ComponentModel.ComponentResourceManager = New System.ComponentModel.ComponentResourceManager(GetType(TileSpriteEditorForm))
         Timer1 = New Timer(components)
         SuspendLayout()
         ' 
@@ -36,6 +37,7 @@ Partial Class TileSpriteEditorForm
         AutoScaleDimensions = New SizeF(7F, 15F)
         AutoScaleMode = AutoScaleMode.Font
         ClientSize = New Size(284, 261)
+        Icon = CType(resources.GetObject("$this.Icon"), Icon)
         Name = "TileSpriteEditorForm"
         Text = "TileSpriteEditorForm"
         ResumeLayout(False)

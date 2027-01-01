@@ -260,13 +260,15 @@ Public Class GameForm
     End Sub
 
     Private Sub InitializeComponent()
-        Me.SuspendLayout()
-        '
-        'GameForm
-        '
-        Me.ClientSize = New System.Drawing.Size(120, 59)
-        Me.Name = "GameForm"
-        Me.ResumeLayout(False)
+        Dim resources As System.ComponentModel.ComponentResourceManager = New System.ComponentModel.ComponentResourceManager(GetType(GameForm))
+        SuspendLayout()
+        ' 
+        ' GameForm
+        ' 
+        ClientSize = New Size(120, 59)
+        Icon = CType(resources.GetObject("$this.Icon"), Icon)
+        Name = "GameForm"
+        ResumeLayout(False)
 
     End Sub
 End Class
