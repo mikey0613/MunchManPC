@@ -144,62 +144,21 @@ Public Class GameForm
     Protected Overrides Sub OnKeyDown(e As KeyEventArgs)
         MyBase.OnKeyDown(e)
 
-        If e.KeyCode = Keys.F12 AndAlso Not ShowingTitle Then
-            Using editor As New MazeEditorForm()
-                editor.ShowDialog(Me)
-            End Using
-            Me.Invalidate()
-            Return
-        End If
+        'If e.KeyCode = Keys.F12 AndAlso Not ShowingTitle Then : Using editor As New MazeEditorForm() : editor.ShowDialog(Me) : End Using : Me.Invalidate() : Return : End If
+        'If e.KeyCode = Keys.F11 AndAlso Not ShowingTitle Then : Using tileEd As New TileSpriteEditorForm() : tileEd.ShowDialog(Me) : End Using : Me.Invalidate() : Return : End If
+        'If e.KeyCode = Keys.F10 AndAlso Not ShowingTitle Then : Using engEd As New EnergizerEditorForm() : engEd.ShowDialog(Me) : End Using : Me.Invalidate() : Return : End If
 
-        If e.KeyCode = Keys.F11 AndAlso Not ShowingTitle Then
-            Using tileEd As New TileSpriteEditorForm()
-                tileEd.ShowDialog(Me)
-            End Using
-            Me.Invalidate()
-            Return
-        End If
-
-        If e.KeyCode = Keys.F10 AndAlso Not ShowingTitle Then
-            Using engEd As New EnergizerEditorForm()
-                engEd.ShowDialog(Me)
-            End Using
-            Me.Invalidate()
-            Return
-        End If
-
-        If ShowingTitle Then
-            TriggerTitleKeyPress()
-            Return
-        End If
-
-        ' Pressing ANY key during Demo Mode immediately exits Demo and starts a real game!
-        If IsDemoMode Then
-            StopSound()
-            StartNewGame(demoMode:=False)
-            Return
-        End If
-
-        If CurrentState = GameState.GameOver Then
-            StartNewGame(demoMode:=False)
-            Return
-        End If
-
-        If e.KeyCode = Keys.P Then
-            TogglePause()
-            Me.Invalidate()
-            Return
-        End If
+        If ShowingTitle Then : HandleTitleKeyInput(e) : Return : End If
+        If IsDemoMode Then : StopSound() : StartNewGame(demoMode:=False) : Return : End If
+        If CurrentState = GameState.GameOver Then : StartNewGame(demoMode:=False) : Return : End If
+        If e.KeyCode = Keys.P Then : TogglePause() : Me.Invalidate() : Return : End If
 
         Select Case e.KeyCode
             Case Keys.Up, Keys.W : BufferDirectionInput(Direction.Up)
             Case Keys.Down, Keys.S, Keys.X : BufferDirectionInput(Direction.Down)
             Case Keys.Left, Keys.A : BufferDirectionInput(Direction.Left)
             Case Keys.Right, Keys.D : BufferDirectionInput(Direction.Right)
-            Case Keys.Escape
-                StopSound()
-                ShowingTitle = True
-                StartTitleAnimation()
+            Case Keys.Escape : StopSound() : ShowingTitle = True : StartTitleAnimation()
         End Select
     End Sub
 
@@ -250,7 +209,10 @@ Public Class GameForm
         If ShowingTitle Then
             UpdateTitleTick()
 
-            If ReadyToStartGame Then
+            If ReadyToLaunchCheatGame Then
+                ShowingTitle = False
+                StartCheatGame(CheatRound, CheatScreen, CheatLivesCount)
+            ElseIf ReadyToStartGame Then
                 ShowingTitle = False
                 StartNewGame(demoMode:=False)
             ElseIf ReadyForDemoMode Then
@@ -260,8 +222,6 @@ Public Class GameForm
         Else
             UpdateGameplayTick()
 
-            ' Demo games return to the title screen after demo game-over.
-            ' Normal games remain in the game-over/high-score flow.
             If CurrentState = GameState.GameOver AndAlso IsDemoMode Then
                 ShowingTitle = True
                 StartTitleAnimation()

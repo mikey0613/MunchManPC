@@ -1,19 +1,39 @@
-﻿Public Module TitleAnimator
+﻿Imports System.Windows.Forms
+
+Public Module TitleAnimator
 
     Private Enum TitlePhase
-        IdleMarch = 0
-        CircleChainLoop = 1
-        Done = 2
+        InitialHold = 0
+        MonsterMarch = 1
+        CircleChainLoop = 2
+        PostLinkPause = 3
+        Done = 4
+        CheatMenu = 5
+        CheatReadyToLaunch = 6
     End Enum
 
-    Private Phase As TitlePhase = TitlePhase.IdleMarch
+    Private Enum CheatStep
+        WaitRound = 0
+        WaitScreenTens = 1
+        WaitScreenOnes = 2
+        WaitLives = 3
+    End Enum
+
+    Private Phase As TitlePhase = TitlePhase.InitialHold
+    Private HoldTimer As Integer = 0
     Private FrameCounter As Integer = 0
-    Private StepDelay As Integer = 14
+    Private RomWaitMn As Integer = &H200
     Private StepIndex As Integer = 0
     Private LaunchAsDemo As Boolean = False
 
-    ' Clockwise Dark Blue chain perimeter surrounding "PRESS ANY KEY TO BEGIN" (0:26 - 0:28)
-    ' Top: Row 17, Cols 4..27 | Right: Col 27, Rows 18..19 | Bottom: Row 19, Cols 26..4 | Left: Col 4, Row 18
+    ' Secret "*#*" / "***" trigger & Cheat Menu selections
+    Private SecretSeqStep As Integer = 0
+    Private CurrentCheatStep As CheatStep = CheatStep.WaitRound
+    Public CheatRound As Integer = 0       ' 0..2
+    Public CheatScreen As Integer = 0      ' 0..19
+    Public CheatLivesCount As Integer = 3  ' 1..9 (total Munch-Men)
+
+    ' Exact GOLINK clockwise Dark Blue chain perimeter (Pages 34-35)
     Private ReadOnly LoopCols As Integer() = {
         4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27,
         27, 27,
@@ -47,14 +67,24 @@
         End Get
     End Property
 
+    Public ReadOnly Property ReadyToLaunchCheatGame As Boolean
+        Get
+            Return Phase = TitlePhase.CheatReadyToLaunch
+        End Get
+    End Property
+
     Public Sub StartTitleAnimation()
-        Phase = TitlePhase.IdleMarch
+        Phase = TitlePhase.InitialHold
+        HoldTimer = 120
         FrameCounter = 0
-        StepDelay = 14
+        RomWaitMn = &H200
         StepIndex = 0
         LaunchAsDemo = False
+        SecretSeqStep = 0
         LoopIdx = 0
         EndPause = 0
+
+        StopSound()
 
         ' 1. White backdrop (>FF) with Light Green beveled border (>B0..>B7)
         VdpReg7 = &HFF
@@ -87,73 +117,186 @@
 
     ''' <summary>
     ''' Call from GameForm.OnKeyDown when a key is pressed on the Title Screen.
+    ''' Supports both "*#*" (authentic TI-99/4A) and "***" to open the QA Cheat Menu.
     ''' </summary>
-    Public Sub TriggerTitleKeyPress()
-        If Phase = TitlePhase.IdleMarch Then
+    Public Sub HandleTitleKeyInput(e As KeyEventArgs)
+        ' Ignore standalone modifier keys so Shift+8 ("*") and Shift+3 ("#") register cleanly
+        If e.KeyCode = Keys.ShiftKey OrElse e.KeyCode = Keys.ControlKey OrElse e.KeyCode = Keys.Menu Then
+            Return
+        End If
+
+        If Phase = TitlePhase.CheatMenu Then
+            HandleCheatMenuKey(e)
+            Return
+        End If
+
+        Dim isStar As Boolean = (e.KeyCode = Keys.Multiply) OrElse (e.Shift AndAlso e.KeyCode = Keys.D8)
+        Dim isHash As Boolean = (e.Shift AndAlso e.KeyCode = Keys.D3)
+
+        If Phase = TitlePhase.InitialHold OrElse Phase = TitlePhase.MonsterMarch Then
+            If isStar OrElse (SecretSeqStep = 1 AndAlso isHash) Then
+                SecretSeqStep += 1
+                If SecretSeqStep >= 3 Then
+                    OpenCheatMenu()
+                End If
+                Return
+            End If
+
+            ' Any normal key starts the game via the Dark Blue chain loop
+            SecretSeqStep = 0
             LaunchAsDemo = False
             Phase = TitlePhase.CircleChainLoop
             LoopIdx = 0
             EndPause = 0
-            PlaySoundList(SNDTI)
-        ElseIf Phase = TitlePhase.CircleChainLoop AndAlso LaunchAsDemo Then
-            ' If the player presses a key while the Demo chain loop is already drawing, switch to player mode!
+            StopSound()
+        ElseIf (Phase = TitlePhase.CircleChainLoop OrElse Phase = TitlePhase.PostLinkPause) AndAlso LaunchAsDemo Then
             LaunchAsDemo = False
-            PlaySoundList(SNDTI)
         End If
+    End Sub
+
+    Private Sub OpenCheatMenu()
+        Phase = TitlePhase.CheatMenu
+        CurrentCheatStep = CheatStep.WaitRound
+        CheatRound = 0
+        CheatScreen = 0
+        CheatLivesCount = 3
+
+        StopSound()
+
+        ' Clear screen to White (>20) and restore Black-on-White text colors (Pages 20-21)
+        VdpReg7 = &HFF
+        VdpFill(0, &H20, 768)
+        VdpFill(&H386, &H1F, 6)
+        VdpWriteByte(&H300, &HD0)
+
+        ' Restore "(", ")", "-" glyphs in >5D, >5E, >5F so "(0-2)", "(00-19)", "(1-9)" render properly
+        Array.Copy(Vram, &H940, Vram, &HAE8, 8)
+        Array.Copy(Vram, &H948, Vram, &HAF0, 8)
+        Array.Copy(Vram, &H968, Vram, &HAF8, 8)
+
+        ' Display first prompt: "RND(0-2)" at VDP 165 (Row 5, Col 5)
+        WriteCheatPrompt(165, "RND(0-2)")
+    End Sub
+
+    Private Sub HandleCheatMenuKey(e As KeyEventArgs)
+        If e.KeyCode = Keys.Escape Then
+            StartTitleAnimation()
+            Return
+        End If
+
+        Dim digit As Integer = GetDigitFromKey(e.KeyCode)
+        If digit < 0 Then Return
+
+        Select Case CurrentCheatStep
+            Case CheatStep.WaitRound
+                If digit >= 0 AndAlso digit <= 2 Then
+                    CheatRound = digit
+                    VdpWriteByte(165 + 10, CByte(AscW("0"c) + digit))
+                    CurrentCheatStep = CheatStep.WaitScreenTens
+                    WriteCheatPrompt(229, "SCN(00-19)")
+                End If
+
+            Case CheatStep.WaitScreenTens
+                If digit >= 0 AndAlso digit <= 1 Then
+                    CheatScreen = digit * 10
+                    VdpWriteByte(229 + 12, CByte(AscW("0"c) + digit))
+                    CurrentCheatStep = CheatStep.WaitScreenOnes
+                End If
+
+            Case CheatStep.WaitScreenOnes
+                If digit >= 0 AndAlso digit <= 9 Then
+                    CheatScreen += digit
+                    VdpWriteByte(229 + 13, CByte(AscW("0"c) + digit))
+                    CurrentCheatStep = CheatStep.WaitLives
+                    WriteCheatPrompt(293, "MM(1-9)")
+                End If
+
+            Case CheatStep.WaitLives
+                If digit >= 1 AndAlso digit <= 9 Then
+                    CheatLivesCount = digit
+                    VdpWriteByte(293 + 9, CByte(AscW("0"c) + digit))
+                    Phase = TitlePhase.CheatReadyToLaunch
+                End If
+        End Select
+    End Sub
+
+    Private Function GetDigitFromKey(k As Keys) As Integer
+        If k >= Keys.D0 AndAlso k <= Keys.D9 Then Return CInt(k - Keys.D0)
+        If k >= Keys.NumPad0 AndAlso k <= Keys.NumPad9 Then Return CInt(k - Keys.NumPad0)
+        Return -1
+    End Function
+
+    Private Sub WriteCheatPrompt(vdpAddr As Integer, text As String)
+        For i As Integer = 0 To text.Length - 1
+            Dim ch As Char = text(i)
+            Dim code As Byte
+            If ch = "("c Then : code = &H5D
+            ElseIf ch = ")"c Then : code = &H5E
+            ElseIf ch = "-"c Then : code = &H5F
+            Else : code = CByte(AscW(ch))
+            End If
+            VdpWriteByte(vdpAddr + i, code)
+        Next
     End Sub
 
     Public Sub UpdateTitleTick()
         Select Case Phase
-            Case TitlePhase.IdleMarch
+            Case TitlePhase.InitialHold
+                HoldTimer -= 1
+                If HoldTimer <= 0 Then
+                    Phase = TitlePhase.MonsterMarch
+                    PlaySoundList(SNDMV, loopSound:=True, maxTicks:=1800)
+                End If
+
+            Case TitlePhase.MonsterMarch
+                Dim tickDelay As Integer = Math.Max(1, RomWaitMn \ 36)
+
                 FrameCounter += 1
-                If FrameCounter >= StepDelay Then
+                If FrameCounter >= tickDelay Then
                     FrameCounter = 0
                     StepIndex += 1
                     ApplyLetterFrames(StepIndex)
 
-                    ' Gradually accelerate every 10 steps down to top speed (StepDelay = 2)
-                    If (StepIndex Mod 10) = 0 AndAlso StepDelay > 2 Then
-                        StepDelay -= 1
-                    End If
+                    If (StepIndex Mod 8) = 0 Then
+                        If RomWaitMn > &H60 Then
+                            RomWaitMn -= &H10
+                        Else
+                            RomWaitMn -= 1
+                        End If
 
-                    ' After ~22 seconds (~220 steps), draw the blue chain loop and enter Demo Mode!
-                    If StepIndex >= 220 Then
-                        LaunchAsDemo = True
-                        Phase = TitlePhase.CircleChainLoop
-                        LoopIdx = 0
-                        EndPause = 0
+                        If RomWaitMn <= 0 Then
+                            LaunchAsDemo = True
+                            Phase = TitlePhase.CircleChainLoop
+                            LoopIdx = 0
+                            EndPause = 0
+                            StopSound()
+                        End If
                     End If
                 End If
-
             Case TitlePhase.CircleChainLoop
-                ' Draw 1 Dark Blue chain link per tick clockwise around "PRESS ANY KEY TO BEGIN"
                 If LoopIdx < LoopCols.Length Then
                     Dim col As Integer = LoopCols(LoopIdx)
                     Dim row As Integer = LoopRows(LoopIdx)
                     VdpWriteByte(row * 32 + col, LoopTiles(LoopIdx))
                     LoopIdx += 1
                 Else
-                    EndPause += 1
-                    If EndPause >= 25 Then
-                        Phase = TitlePhase.Done
-                    End If
+                    Phase = TitlePhase.PostLinkPause
+                    EndPause = 0
                 End If
-
-            Case TitlePhase.Done
-                ' GameForm launches StartNewGame(demoMode:=LaunchAsDemo)
+            Case TitlePhase.PostLinkPause
+                EndPause += 1
+                If EndPause >= 64 Then
+                    Phase = TitlePhase.Done
+                End If
+            Case TitlePhase.Done, TitlePhase.CheatMenu, TitlePhase.CheatReadyToLaunch
+                ' Handled by GameForm
         End Select
     End Sub
-
     Private Sub ApplyLetterFrames(stepNum As Integer)
         Dim patBuf(7) As Byte
-
-        ' Both M's: 0 -> 1 -> 2 -> 2 chomp cycle
-        Dim munchSeq As Integer() = {0, 1, 2, 2}
-        Dim munchFrame As Integer = munchSeq(stepNum Mod 4)
+        Dim munchFrame As Integer = stepNum Mod 3
         Array.Copy(DPC2RT, munchFrame * 8, patBuf, 0, 8)
         VdpWrite(&HB80, patBuf, 8)
-
-        ' Hoonos letters (U, N, C, H, A, N): cycle through all 4 animation frames (0..3)
         Dim monFrame As Integer = stepNum Mod 8
         Dim vdpAddrs As Integer() = {&HB00, &HC00, &HD00, &HF40, &HF80, &HFC0}
         For i As Integer = 0 To 5

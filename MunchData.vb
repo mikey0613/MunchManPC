@@ -191,7 +191,7 @@
         "3C 57 7F 3E 3E 7F 7F 3C 3C 7E FF 0F 07 03 01 00")
 
     Public ReadOnly DPC2UP As Byte() = HexToBytes(
-        "00 66 E5 C7 C5 FF 7E 66 00 66 E5 E7 FD FF 7E 81" &
+        "00 66 E5 C7 C5 FF 7E 66 00 66 E5 E7 FD FF 7E 18" &
         "00 66 FD FF FD FF 7E 66 00 66 FF FF FF FF 7E 66" &
         "00 66 FD FF FD FF 7E 66 00 66 E7 C3 81 00 00 00" &
         "00 66 FD FF FD FF 7E 66 00 66 81 C3 E7 FF 7E 66" &

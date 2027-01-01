@@ -33,6 +33,9 @@
     Private StateTimer As Integer = 0
     Private AnimTick As Integer = 0
     Public IsDemoMode As Boolean = False
+    Public IsTestScoreMode As Boolean = False
+    Private MazeBlackIntroTicks As Integer = 0
+    Private PenWasScored(4) As Boolean
 
     ' Score & Progression
     Public Score As Integer = 0
@@ -42,12 +45,23 @@
     Private LevelWallColor As Byte = &H4F
     Private LevelChainColor As Byte = &H8F
 
-    ' Player (Munch Man) State
+    ' Exact 1982 ROM Sub-Pixel Accumulators & Stall Values (TABLE8/TABLE9/TABLEA, Pages 6-7, 31, 45)
+    Private LevelWaitPcNormal As Integer = 330
+    Private LevelWaitPcEnergized As Integer = 218 ' WAITPC - >0070 (112) per MOVMAN Page 45
+    Private LevelWaitMn As Integer = 345
+    Private PlayerStepAccum As Integer = 0
+    Private MonsterStepAccum As Integer = 0
+    Private EnergizerWarnTicks As Integer = 90    ' Proportional to FLHCNT = >01F4 (500)
+    Private EnergizerRedTicks As Integer = 18     ' Proportional to final >0064 (100) counts
+    Private HitFreezeTimer As Integer = 0
+
+    ' Player (Munch Man) State — mirrors SAVINC (0=Up, 1=Down, 2=Left, 3=Right) & KEY input (Pages 47-49)
     Private PlayerX As Integer = 128
     Private PlayerY As Integer = 96
-    Private CurrentDir As Direction = Direction.None
-    Private DesiredDir As Direction = Direction.None
-    Private PlayerStepAccum As Integer = 0
+    Private SavInc As Direction = Direction.Right      ' SAVINC: last active travel & facing direction
+    Private DesiredDir As Direction = Direction.None ' Current directional input from keyboard/demo
+    Private HasStartedMoving As Boolean = False
+    Private PlayerIsMoving As Boolean = False
     Private LastChainCol As Integer = -1
     Private LastChainRow As Integer = -1
 
@@ -58,6 +72,7 @@
     Private GhostsEatenCombo As Integer = 0
     Private Monsters(3) As MonsterState
     Private Rng As New Random()
+    Private Rand16 As UShort = &H1234
 
     ' Corridor Navigation Grid (Bitmask per 32x24 cell: 8=Up, 4=Down, 2=Left, 1=Right, 0=Wall)
     Private ExitMask(31, 23) As Byte
@@ -73,15 +88,13 @@
         IsPaused = Not IsPaused
 
         If IsPaused Then
-            WriteCenteredText(23, "   PAUSED   ")
-        Else
+            WriteCenteredText(23, "    PAUSED    ")
+        Else                      
             'Restore bottom row (either "ARE YOU READY?" or solid blue bottom border)
             If CurrentState = GameState.ReadyIntro Then
                 WriteCenteredText(23, "ARE YOU READY?")
             Else
-                For c As Integer = 9 To 22
-                    VdpWriteByte(23 * 32 + c, &H7)
-                Next
+                For c As Integer = 9 To 22 : VdpWriteByte(23 * 32 + c, &H7) : Next
             End If
         End If
     End Sub
@@ -94,7 +107,60 @@
         Score = 0
         ScreenLevel = 1
         Lives = 2
+
+        ' Seed 16-bit TI-99/4A LFSR for Demo Mode (XML01, Page 29)
+        If IsDemoMode Then
+            Rand16 = CUShort(Environment.TickCount And &HFFFF)
+            If Rand16 = 0 Then Rand16 = &H5A3C
+        Else
+            Rand16 = 0
+        End If
+
         StartLevel(ScreenLevel)
+    End Sub
+
+    Public Sub StartCheatGame(roundNum As Integer, screenZeroBased As Integer, totalLives As Integer)
+        IsDemoMode = False
+        IsTestScoreMode = True
+        Score = 0
+        ScreenLevel = (roundNum * 20) + screenZeroBased + 1
+        Lives = Math.Max(0, totalLives - 1)
+        StartLevel(ScreenLevel)
+    End Sub
+
+    Private Function NextTiRandom() As UShort
+        ' Exact 1:1 port of RANDNO (Page 50): RAND16 = (RAND16 * 28645 + 31417) Mod 65536
+        Dim prod As UInteger = (CUInt(Rand16) * 28645UI + 31417UI) And &HFFFFUI
+        Rand16 = CUShort(prod)
+        Return Rand16
+    End Function
+
+    Private Sub ChooseDemoAutopilotDirection()
+        ' Exact 1:1 port of NOKEYS (Page 47):
+        ' Alternates perpendicular axis probes (Vertical -> Horizontal, Horizontal -> Vertical)
+        Dim r As UShort = NextTiRandom()
+        Dim temr14 As Integer = (CInt(r) >> 4) And &H3F ' ANDI TEMR14, >03F0 / SRL TEMR14, 4 (0..63)
+
+        Dim isVertical As Boolean = (SavInc = Direction.Up OrElse SavInc = Direction.Down)
+
+        If isVertical Then
+            ' GOLR (Page 47): Currently moving Up or Down -> probe Left or Right
+            If temr14 < 30 Then
+                DesiredDir = Direction.Left
+            Else
+                DesiredDir = Direction.Right
+            End If
+        Else
+            ' Currently moving Left or Right -> probe Up or Down
+            If temr14 <= 25 Then
+                DesiredDir = Direction.Down
+            Else
+                DesiredDir = Direction.Up
+            End If
+        End If
+
+        ' Extra RANDNO call at FORCEM (Page 47) to preserve exact PRNG sequence
+        NextTiRandom()
     End Sub
 
     Private Sub ApplyLevelThemeColors()
@@ -130,28 +196,58 @@
         VdpFill(&H39C, LevelWallColor, 2)   ' Pen score digits (>E0..>EF) match wall color
     End Sub
 
+    Private Sub RestoreOpenPenDoors()
+        ' Open all 4 outer pen doorways (>20) at runtime AFTER BuildNavigationGrid() has locked ExitMask
+        VdpWrite(10 * 32 + 9, New Byte() {&H0, &H20, &H20}, 3)  ' Top-Left pen (door at Col 11)
+        VdpWrite(14 * 32 + 9, New Byte() {&H0, &H20, &H20}, 3)  ' Bottom-Left pen (door at Col 11)
+        VdpWrite(10 * 32 + 20, New Byte() {&H20, &H20, &H1}, 3) ' Top-Right pen (door at Col 20)
+        VdpWrite(14 * 32 + 20, New Byte() {&H20, &H20, &H1}, 3) ' Bottom-Right pen (door at Col 20)
+    End Sub
+
     Public Sub StartLevel(levelNum As Integer)
         ScreenLevel = levelNum
         CurrentState = If(IsDemoMode, GameState.Playing, GameState.ReadyIntro)
-        StateTimer = If(IsDemoMode, 0, 180)
+        StateTimer = If(IsDemoMode, 0, 240)
         AnimTick = 0
         EnergizerTimer = 0
+        HitFreezeTimer = 0
         GhostsEatenCombo = 0
+        PlayerStepAccum = 0
+        MonsterStepAccum = 0
         IsPaused = False
 
-        ' Load exact level difficulty from TABLE8 (Round 1), TABLE9 (Round 2), TABLEA (Round 3+)
+        ' Load exact 1982 ROM parameters from TABLE8 (Round 1), TABLE9 (Round 2), TABLEA (Round 3+)
         Dim roundIdx As Integer = (ScreenLevel - 1) \ 20
         Dim screenIdx As Integer = (ScreenLevel - 1) Mod 20
-        Dim diffTable As UShort(,) = If(roundIdx = 0, TABLE8, If(roundIdx = 1, TABLE9, TABLEA))
 
-        Dim rawEng As Integer = CInt(diffTable(screenIdx, 0))
-        Dim rawWaitMn As Integer = CInt(diffTable(screenIdx, 2))
-        LevelEnergizerTicks = Math.Max(180, (rawEng * 60) \ 400)
-        LevelHoonosStepDelay = If(rawWaitMn <= 210, 1, 2)
+        Dim rawEng As Integer
+        If roundIdx = 0 Then
+            rawEng = CInt(TABLE8(screenIdx, 0))
+            LevelWaitPcNormal = CInt(TABLE8(screenIdx, 2))
+            LevelWaitMn = CInt(TABLE8(screenIdx, 3))
+        ElseIf roundIdx = 1 Then
+            rawEng = CInt(TABLE9(screenIdx, 0))
+            LevelWaitPcNormal = CInt(TABLE9(screenIdx, 1))
+            LevelWaitMn = CInt(TABLE9(screenIdx, 2))
+        Else
+            rawEng = CInt(TABLEA(screenIdx, 0))
+            LevelWaitPcNormal = CInt(TABLEA(screenIdx, 1))
+            LevelWaitMn = CInt(TABLEA(screenIdx, 2))
+        End If
 
-        ' Set White backdrop & apply level-specific wall/chain palette
+        LevelWaitPcEnergized = Math.Max(100, LevelWaitPcNormal - &H70)
+        LevelEnergizerTicks = Math.Max(180, (rawEng * 60) \ 333)
+        EnergizerWarnTicks = Math.Max(60, (500 * 60) \ 333)
+        EnergizerRedTicks = Math.Max(14, (100 * 60) \ 333)
+
+        ' Set White backdrop & apply level-specific palette
         VdpReg7 = &HFF
         ApplyLevelThemeColors()
+
+        ' 0:11 -> Start maze walls in Black (&H1F) momentarily before shifting to LevelWallColor (0:12)
+        MazeBlackIntroTicks = 18
+        VdpFill(&H380, &H1F, 6)
+        VdpFill(&H396, &H1F, 2)
 
         ' Load Munch-Man and level monster patterns into Sprite Pattern Table (cycles DMONA..DMONT)
         VdpWrite(&H400, DPC2RT, 24)
@@ -163,26 +259,21 @@
         ' Load level's Texas outline frame into Char >6C (&HB60)
         SetCornerTexasFrame()
 
-        ' Write 704-byte Maze to VRAM Row 2 (address 64) and build navigation mask
+        ' Write 704-byte Maze to VRAM Row 2 (address 64) and build navigation mask while pen walls are closed
         VdpWrite(64, SCREEN, 704)
         BuildNavigationGrid()
 
-        If TotalChainTargets <> 248 Then
-            Debug.WriteLine($"WARNING: calculated chain targets = {TotalChainTargets}; expected 248.")
-        End If
-
-        ' Draw Top 2 HUD Rows & Reset Positions
+        ' Draw Top 2 HUD Rows & Reset Positions (opens pen doors in VRAM after BuildNavigationGrid)
         DrawHud()
         ResetActorPositions()
         UpdateSpriteTable()
 
         If IsDemoMode Then
-            ' Demo Mode keeps "PRESS ANY KEY TO BEGIN" on the bottom row and starts immediately
             WriteCenteredText(23, "PRESS ANY KEY TO BEGIN")
             SetPillarLettersVisible(True)
             SetCornerTiFrame()
         Else
-            PlaySoundList(SODCHM, loopSound:=False, maxTicks:=180)
+            PlaySoundList(SODCHM, loopSound:=False, maxTicks:=240)
         End If
     End Sub
 
@@ -208,19 +299,25 @@
     End Sub
 
     Private Sub ResetActorPositions()
-        ' Munch Man starts in the center lair (Col 16, Row 12 -> X=128, Y=96)
         PlayerX = 128
         PlayerY = 96
-        CurrentDir = Direction.None
+        SavInc = Direction.Right
         DesiredDir = Direction.None
+        HasStartedMoving = False
+        PlayerIsMoving = False
+        PlayerStepAccum = 0
+        MonsterStepAccum = 0
         LastChainCol = -1
         LastChainRow = -1
 
-        ' All 4 Hoonos start inside their outer pens and release together on tick 1
-        Monsters(0) = New MonsterState With {.X = 80, .Y = 80, .HomeX = 80, .HomeY = 80, .Dir = Direction.Left, .BaseColor = &H8, .PenTimer = 45, .InPen = True, .ExitingPen = False} ' Red (Top-Left)
-        Monsters(1) = New MonsterState With {.X = 80, .Y = 112, .HomeX = 80, .HomeY = 112, .Dir = Direction.Left, .BaseColor = &H4, .PenTimer = 45, .InPen = True, .ExitingPen = False} ' Dark Blue (Bottom-Left)
-        Monsters(2) = New MonsterState With {.X = 168, .Y = 80, .HomeX = 168, .HomeY = 80, .Dir = Direction.Right, .BaseColor = &HD, .PenTimer = 45, .InPen = True, .ExitingPen = False} ' Magenta (Top-Right)
-        Monsters(3) = New MonsterState With {.X = 168, .Y = 112, .HomeX = 168, .HomeY = 112, .Dir = Direction.Right, .BaseColor = &HA, .PenTimer = 45, .InPen = True, .ExitingPen = False} ' Dark Yellow (Bottom-Right)
+        ' Reset pen score state and re-open all 4 outer pen doors for the new level or fresh life
+        Array.Clear(PenWasScored, 0, PenWasScored.Length)
+        RestoreOpenPenDoors()
+
+        Monsters(0) = New MonsterState With {.X = 80, .Y = 80, .HomeX = 80, .HomeY = 80, .Dir = Direction.Left, .BaseColor = &H8, .PenTimer = 180, .InPen = True, .ExitingPen = False}
+        Monsters(1) = New MonsterState With {.X = 80, .Y = 112, .HomeX = 80, .HomeY = 112, .Dir = Direction.Left, .BaseColor = &H4, .PenTimer = 180, .InPen = True, .ExitingPen = False}
+        Monsters(2) = New MonsterState With {.X = 168, .Y = 80, .HomeX = 168, .HomeY = 80, .Dir = Direction.Right, .BaseColor = &HD, .PenTimer = 180, .InPen = True, .ExitingPen = False}
+        Monsters(3) = New MonsterState With {.X = 168, .Y = 112, .HomeX = 168, .HomeY = 112, .Dir = Direction.Right, .BaseColor = &HA, .PenTimer = 180, .InPen = True, .ExitingPen = False}
     End Sub
 
     Private Sub SetPenDoorOpen(idx As Integer, isOpen As Boolean)
@@ -318,6 +415,11 @@
     Public Sub BufferDirectionInput(dir As Direction)
         If dir <> Direction.None Then
             DesiredDir = dir
+
+            ' Pressing any directional key while "ARE YOU READY?" is displayed starts active play!
+            If CurrentState = GameState.ReadyIntro AndAlso Not IsDemoMode Then
+                BeginActivePlay()
+            End If
         End If
     End Sub
 
@@ -328,18 +430,23 @@
         If IsPaused Then Return
         AnimTick += 1
 
+        ' Momentary Black -> LevelWallColor transition on maze load-in (0:11 -> 0:12)
+        If MazeBlackIntroTicks > 0 Then
+            MazeBlackIntroTicks -= 1
+            If MazeBlackIntroTicks = 0 Then
+                VdpFill(&H380, LevelWallColor, 6)
+                VdpFill(&H396, LevelWallColor, 2)
+            End If
+        End If
+
         Select Case CurrentState
             Case GameState.ReadyIntro
-                ' Blink "MUNCH" & "MAN" pillars and flash corner Texas icons Green <-> Red every 20 ticks
-                If (AnimTick Mod 20) = 0 Then
-                    Dim showPillars As Boolean = (((AnimTick \ 20) Mod 2) = 0)
-                    SetPillarLettersVisible(showPillars)
-                    VdpWriteByte(&H38D, If(showPillars, CByte(&H3F), CByte(&H8F)))
-                End If
-
-                StateTimer -= 1
-                If StateTimer <= 0 Then
-                    BeginActivePlay()
+                ' Blink "MUNCH" & "MAN" pillars, "ARE YOU READY?", and corner Texas icons until a key is pressed
+                If (AnimTick Mod 24) = 0 Then
+                    Dim showBlink As Boolean = (((AnimTick \ 24) Mod 2) = 0)
+                    SetPillarLettersVisible(showBlink)
+                    WriteCenteredText(23, If(showBlink, "ARE YOU READY?", "              "))
+                    VdpWriteByte(&H38D, If(showBlink, CByte(&H3F), CByte(&H8F)))
                 End If
 
             Case GameState.Playing
@@ -360,17 +467,24 @@
                             CurrentState = GameState.Playing
                             WriteCenteredText(23, "PRESS ANY KEY TO BEGIN")
                         Else
+                            ' Return Munch Man to the center lair and wait in "ARE YOU READY?" until a key is pressed
                             CurrentState = GameState.ReadyIntro
-                            StateTimer = 120
+                            AnimTick = 0
+                            SetPillarLettersVisible(True)
+                            VdpWriteByte(&H38D, &H3F)
+                            SetCornerTexasFrame()
                             WriteCenteredText(23, "ARE YOU READY?")
-                            PlaySoundList(SODCHM, loopSound:=False, maxTicks:=120)
+                            PlaySoundList(SODCHM, loopSound:=False, maxTicks:=144)
                         End If
                     Else
                         CurrentState = GameState.GameOver
-
-                        StateTimer = 150 ' 2.5 second pause before Demo returns to Title Screen
+                        StateTimer = 90
                         VdpWriteByte(&H300, &HD0)
-                        ' Display "GAME" and "OVER" in the upper and lower center lair pockets (1:12)
+
+                        For s As Integer = 1 To 4
+                            DrawPenScore(s, False)
+                        Next
+
                         Dim topStr As String = "GAME"
                         Dim botStr As String = "OVER"
                         For i As Integer = 0 To 3
@@ -385,6 +499,17 @@
 
             Case GameState.LevelComplete
                 StateTimer -= 1
+                Dim spinDirs As Direction() = {Direction.Right, Direction.Down, Direction.Left, Direction.Up}
+                SavInc = spinDirs((AnimTick \ 6) Mod 4)
+
+                Select Case SavInc
+                    Case Direction.Left : VdpWrite(&H400, DPC2LT, 24)
+                    Case Direction.Up : VdpWrite(&H400, DPC2UP, 24)
+                    Case Direction.Down : VdpWrite(&H400, DPC2DN, 24)
+                    Case Else : VdpWrite(&H400, DPC2RT, 24)
+                End Select
+
+                VdpWrite(&H300, New Byte() {CByte(PlayerY - 1), CByte(PlayerX), &H81, &H3}, 4)
 
                 If StateTimer <= 0 Then
                     StartLevel(ScreenLevel + 1)
@@ -451,6 +576,13 @@
     ' 5. ACTIVE GAMEPLAY FRAME STEP (Player, Chains, Energizers, Hoonos AI)
     ' =========================================================================
     Private Sub UpdatePlayingTick()
+        ' Exact COINCIDENCE hit-stop delay (DELAYO >10 + DELAYA >05 = 21 ticks, Page 36)
+        If HitFreezeTimer > 0 Then
+            HitFreezeTimer -= 1
+            UpdateSpriteTable()
+            Return
+        End If
+
         ' Toggle >6C (&HB60) between "TI" logo and Texas outline every 20 ticks during gameplay
         If (AnimTick Mod 20) = 0 Then
             If ((AnimTick \ 20) Mod 2) = 0 Then
@@ -460,67 +592,50 @@
             End If
         End If
 
-        ' Update Energizer countdown & end-of-timer warning flash
+        ' Update Energizer countdown & proportional CHKCOL warning thresholds (Page 42)
         If EnergizerTimer > 0 Then
             EnergizerTimer -= 1
 
-            If EnergizerTimer <= 0 Then
-                ' Energizer expired: restore normal maze colors.
-                VdpFill(&H380, LevelWallColor, 6)
-
-                ' Restore the pen score color.
-                VdpWriteByte(&H39C, LevelWallColor)
-
-                ' Restore only the pen-wall entries.
-                VdpFill(&H396, LevelWallColor, 2)
-
-                ' Restore the chain color separately.
+            If EnergizerTimer = EnergizerRedTicks Then
+                ' Final >0064 (100) counts: maze walls, pen walls, and pen digits turn solid Red ONCE
+                VdpFill(&H380, &H8F, 6)
+                VdpFill(&H396, &H8F, 2)
+                VdpWriteByte(&H39C, &H8F)
                 VdpWriteByte(&H398, LevelChainColor)
                 VdpWriteByte(&H399, LevelChainColor)
-
-                ' Restore the remaining energizer/TI icons.
+            ElseIf EnergizerTimer <= 0 Then
+                ' Energizer expired: restore normal maze colors & clear all 4 pen score boxes
+                VdpFill(&H380, LevelWallColor, 6)
+                VdpFill(&H396, LevelWallColor, 2)
+                VdpWriteByte(&H39C, LevelWallColor)
+                VdpWriteByte(&H398, LevelChainColor)
+                VdpWriteByte(&H399, LevelChainColor)
                 VdpWriteByte(&H38D, &H3F)
 
+                For s As Integer = 1 To 4
+                    DrawPenScore(s, False)
+                Next
+
                 GhostsEatenCombo = 0
-
-            ElseIf EnergizerTimer < 120 Then
-                ' Warning flash while the energizer is still active.
-                Dim warnWall As Byte =
-            If(
-                ((AnimTick \ 8) Mod 2) = 0,
-                &H8F,
-                LevelWallColor)
-
-                ' Flash maze-wall color entries.
-                VdpFill(&H380, warnWall, 5)
-
-                ' Flash pen score characters.
-                VdpWriteByte(&H39C, warnWall)
-
-                ' Flash only pen-wall entries.
-                VdpFill(&H396, warnWall, 2)
-
-                ' Do not change chain colors during the warning flash.
-                VdpWriteByte(&H398, LevelChainColor)
-                VdpWriteByte(&H399, LevelChainColor)
             End If
         End If
 
-
-        ' Move Munch Man (faster when energized)
-        Dim playerSpeed As Integer = If(EnergizerTimer > 0, 2, 1)
-        For stepIdx As Integer = 1 To playerSpeed
+        ' Sub-pixel fractional speed accumulator anchored to Screen 1 normal Munch Man = 1.00 px/tick (330/WAITPC)
+        Dim activeWaitPc As Integer = If(EnergizerTimer > 0, LevelWaitPcEnergized, LevelWaitPcNormal)
+        PlayerStepAccum += (330 * 1000) \ activeWaitPc
+        While PlayerStepAccum >= 1000
+            PlayerStepAccum -= 1000
             StepPlayerMovement()
-        Next
+        End While
 
-        ' Move all 4 Hoonos using level-scaled speed (or slowed to every 3rd tick when black/frightened)
-        Dim hoonosInterval As Integer = If(EnergizerTimer > 0, 3, LevelHoonosStepDelay)
-        If (AnimTick Mod hoonosInterval) = 0 Then
+        ' Hoonos move at exact ROM speed (330/WAITMN) — ROM does NOT slow WAITMN during energizer!
+        MonsterStepAccum += (330 * 1000) \ LevelWaitMn
+        While MonsterStepAccum >= 1000
+            MonsterStepAccum -= 1000
             For i As Integer = 0 To 3
                 StepMonsterMovement(i)
             Next
-        End If
-
+        End While
         CheckCollisions()
         UpdateSpriteTable()
     End Sub
@@ -531,30 +646,49 @@
         Dim col As Integer = (PlayerX \ 8) And 31
         Dim row As Integer = (PlayerY \ 8)
 
+        ' In Demo Mode, run the exact TI-99/4A NOKEYS perpendicular-axis probe every movement tick
+        If IsDemoMode Then
+            ChooseDemoAutopilotDirection()
+            HasStartedMoving = True
+        End If
+
         If alignedX AndAlso alignedY Then
             Dim mask As Byte = ExitMask(col, row)
 
-            If IsDemoMode Then
-                ChooseDemoAutopilotDirection(col, row, mask)
+            If Not HasStartedMoving Then
+                If DesiredDir = Direction.None Then
+                    PlayerIsMoving = False
+                    Return
+                End If
+                HasStartedMoving = True
             End If
 
-            ' Try buffered desired direction first
+            ' 1. UPKEY / DNKEY / LFKEY / RTKEY (Pages 47-48): test DesiredDir exit bit
             If DesiredDir <> Direction.None AndAlso CanMoveInDir(mask, DesiredDir) Then
-                CurrentDir = DesiredDir
+                SavInc = DesiredDir
+                PlayerIsMoving = True
+                GoTo DoneCh
             End If
 
-            ' Stop if current direction is blocked by a wall
-            If Not CanMoveInDir(mask, CurrentDir) Then
-                CurrentDir = Direction.None
+            ' 2. CHKSTP (Page 49): DesiredDir blocked -> test previous direction SAVINC
+            If CanMoveInDir(mask, SavInc) Then
+                PlayerIsMoving = True
+                GoTo DoneCh
             End If
+
+            ' 3. ENDCHK (Page 49): Both blocked -> stop in place while preserving SAVINC facing direction
+            PlayerIsMoving = False
+            Return
         Else
-            ' Allow immediate 180-degree reversal mid-tile
-            If IsOppositeDir(CurrentDir, DesiredDir) Then
-                CurrentDir = DesiredDir
+            ' Human player only: allow immediate 180-degree reversal mid-tile
+            If Not IsDemoMode AndAlso IsOppositeDir(SavInc, DesiredDir) Then
+                SavInc = DesiredDir
+                PlayerIsMoving = True
             End If
         End If
 
-        Select Case CurrentDir
+DoneCh:
+        Select Case SavInc
             Case Direction.Up : PlayerY -= 1
             Case Direction.Down : PlayerY += 1
             Case Direction.Left : PlayerX -= 1
@@ -577,33 +711,37 @@
         Dim addr As Integer = row * 32 + col
         Dim tile As Byte = Vram(addr)
 
-        ' 1. Energizer ("TI" / Texas) pickup (>6C) -> turns Hoonos black and remaining TI logos Red
+        ' 1. Energizer ("TI" / Texas) pickup (>6C) -> plays SNDENG, turns Hoonos black & remaining TI logos Red
         If tile = &H6C Then
             VdpWriteByte(addr, &H20)
             AddScore(70)
             EnergizerTimer = LevelEnergizerTicks
             GhostsEatenCombo = 0
 
-            VdpFill(&H380, LevelWallColor, 6) ' Restore wall color
-            VdpFill(&H396, LevelWallColor, 2) ' Restore only pen-wall entries
-            VdpWriteByte(&H398, LevelChainColor) ' Preserve chain color
+            VdpFill(&H380, LevelWallColor, 6)
+            VdpFill(&H396, LevelWallColor, 2)
+            VdpWriteByte(&H39C, LevelWallColor)
+            VdpWriteByte(&H398, LevelChainColor)
             VdpWriteByte(&H399, LevelChainColor)
-            VdpWriteByte(&H38D, &H8F)         ' Remaining TI/Texas logos turn red
-
-            PlaySoundList(SNDENG)
+            VdpWriteByte(&H38D, &H8F)
+            If Not IsDemoMode Then PlaySoundList(SNDENG)
 
             For i As Integer = 0 To 3
                 If Not Monsters(i).InPen AndAlso Not Monsters(i).ExitingPen Then
                     Monsters(i).Dir = GetOppositeDir(Monsters(i).Dir)
                 End If
             Next
+
+            ' Stamp the chain link underneath the energizer without cutting off SNDENG
+            LayChainAtTile(col, row, playDotSound:=False)
+            Return
         End If
 
-        ' 2. Stamp the final woven chain link on unchained corridor tiles
-        LayChainAtTile(col, row)
+        ' 2. Stamp the final woven chain link on normal corridor tiles
+        LayChainAtTile(col, row, playDotSound:=True)
     End Sub
 
-    Private Sub LayChainAtTile(col As Integer, row As Integer)
+    Private Sub LayChainAtTile(col As Integer, row As Integer, Optional playDotSound As Boolean = True)
         ' Never lay chain inside the center lair
         If row = 12 AndAlso col >= 13 AndAlso col <= 18 Then Return
 
@@ -611,15 +749,12 @@
         Dim tile As Byte = Vram(addr)
 
         ' Only stamp when entering an unchained corridor tile
-        If tile = &H20 OrElse
-    (tile >= &HD0 AndAlso tile <= &HDF) Then
-
+        If tile = &H20 OrElse (tile >= &HD0 AndAlso tile <= &HDF) Then
             If ChainLinks(col, row) <> 0 Then
                 Return
             End If
 
             Dim shapeBits As Byte = FinalChainMask(col, row)
-
             If shapeBits = 0 Then
                 Return
             End If
@@ -629,15 +764,15 @@
 
             ChainsLaidCount += 1
             AddScore(10)
-            PlaySoundList(SNDMU)
+            If playDotSound AndAlso Not IsDemoMode Then PlaySoundList(SNDMU)
 
             If ChainsLaidCount >= TotalChainTargets Then
                 CurrentState = GameState.LevelComplete
-                StateTimer = 90
-                PlaySoundList(SNDWIN)
+                StateTimer = 150
+                If Not IsDemoMode Then PlaySoundList(SNDWIN)
+                ShowCenterLairIntermission()
             End If
         End If
-
     End Sub
 
     Private Sub ShowCenterLairIntermission()
@@ -670,14 +805,11 @@
 
             If canRelease Then
                 m.InPen = False
-                DrawPenScore(idx, 0) ' Clear score text from outer pen
+                For s As Integer = 1 To 4
+                    DrawPenScore(s, False)
+                Next
 
-                If m.Y <> 96 Then
-                    ' Open the inner wall of the outer pen
-                    SetPenDoorOpen(idx, True)
-                End If
-
-                ' Walk horizontally out to Col 12 (X=96) or Col 19 (X=152)
+                ' Outer pen doors stay open until a Hoonos is eaten; walk horizontally out to Col 12 or Col 19
                 m.ExitingPen = True
                 m.Dir = If(idx < 2, Direction.Right, Direction.Left)
             End If
@@ -688,7 +820,6 @@
         ' 2. Walking horizontally out of outer pen OR out of the sides of the center lair
         If m.ExitingPen Then
             If m.Y = 96 Then
-                ' Exiting center lair: idx 0,1 walk Left out to X=96; idx 2,3 walk Right out to X=152
                 If idx < 2 Then
                     m.X -= 1
                     If m.X <= 96 Then
@@ -705,13 +836,11 @@
                     End If
                 End If
             Else
-                ' Exiting outer pens through opened inner wall
                 If idx < 2 Then
                     m.X += 1
                     If m.X >= 96 Then
                         m.X = 96
                         m.ExitingPen = False
-                        SetPenDoorOpen(idx, False)
                         m.Dir = If(idx = 0, Direction.Down, Direction.Up)
                     End If
                 Else
@@ -719,7 +848,6 @@
                     If m.X <= 152 Then
                         m.X = 152
                         m.ExitingPen = False
-                        SetPenDoorOpen(idx, False)
                         m.Dir = If(idx = 2, Direction.Down, Direction.Up)
                     End If
                 End If
@@ -727,74 +855,56 @@
             Monsters(idx) = m
             Return
         End If
-
         ' 3. Authentic 1982 TI-99/4A Intersection Decision (MOVMON / MDECID)
         If (m.X Mod 8) = 0 AndAlso (m.Y Mod 8) = 0 Then
             Dim col As Integer = (m.X \ 8) And 31
             Dim row As Integer = m.Y \ 8
             Dim mask As Byte = ExitMask(col, row)
             Dim opp As Direction = GetOppositeDir(m.Dir)
-
-            ' Gather all valid non-reversing exits (TI-99/4A priority order: Up, Left, Down, Right)
             Dim candidates As New List(Of Direction)(4)
             For Each d As Direction In New Direction() {Direction.Up, Direction.Left, Direction.Down, Direction.Right}
                 If d <> opp AndAlso CanMoveInDir(mask, d) Then
                     candidates.Add(d)
                 End If
             Next
-
             If candidates.Count = 0 Then
                 If CanMoveInDir(mask, opp) Then m.Dir = opp
             ElseIf candidates.Count = 1 Then
                 m.Dir = candidates(0)
             ElseIf EnergizerTimer > 0 Then
-                ' Frightened (Black) Hoonos pick pseudo-random turns at intersections (authentic 1982 ROM)
                 m.Dir = candidates(Rng.Next(candidates.Count))
             Else
-                ' Determine personality-specific target (tx, ty)
                 Dim tx As Integer = PlayerX
                 Dim ty As Integer = PlayerY
-
                 Select Case idx
                     Case 0
-                        ' Hoonos 0 (Red): Direct chaser -> targets Munch Man's exact tile
                         tx = PlayerX
                         ty = PlayerY
-
                     Case 1
-                        ' Hoonos 1 (Dark Blue): Ambusher -> targets 32 px (4 tiles) ahead of Munch Man
-                        Select Case CurrentDir
+                        Select Case SavInc
                             Case Direction.Up : ty -= 32
                             Case Direction.Down : ty += 32
                             Case Direction.Left : tx -= 32
                             Case Direction.Right : tx += 32
                         End Select
-
                     Case 2
-                        ' Hoonos 2 (Magenta): Flanker -> 50% random turn, 50% direct chase
                         If Rng.Next(2) = 0 Then
                             m.Dir = candidates(Rng.Next(candidates.Count))
                             GoTo MoveMonsterStep
                         End If
-
                     Case 3
-                        ' Hoonos 3 (Dark Yellow): Patrol -> chases when > 64 px away, scatters to bottom-right when close
                         Dim distToPlayer As Integer = Math.Abs(m.X - PlayerX) + Math.Abs(m.Y - PlayerY)
                         If distToPlayer < 64 Then
                             tx = 200
                             ty = 152
                         End If
                 End Select
-
-                ' Choose exit with smallest 16-bit Manhattan distance (|nx - tx| + |ny - ty|)
                 Dim bestDir As Direction = candidates(0)
                 Dim bestManhattan As Integer = Integer.MaxValue
-
                 For Each d As Direction In candidates
                     Dim nx As Integer = m.X + If(d = Direction.Left, -8, If(d = Direction.Right, 8, 0))
                     Dim ny As Integer = m.Y + If(d = Direction.Up, -8, If(d = Direction.Down, 8, 0))
                     Dim manhattan As Integer = Math.Abs(nx - tx) + Math.Abs(ny - ty)
-
                     If manhattan < bestManhattan Then
                         bestManhattan = manhattan
                         bestDir = d
@@ -803,7 +913,6 @@
                 m.Dir = bestDir
             End If
         End If
-
 MoveMonsterStep:
         Select Case m.Dir
             Case Direction.Up : m.Y -= 1
@@ -811,10 +920,8 @@ MoveMonsterStep:
             Case Direction.Left : m.X -= 1
             Case Direction.Right : m.X += 1
         End Select
-
         If m.X < 0 Then m.X = 248
         If m.X > 248 Then m.X = 0
-
         Monsters(idx) = m
     End Sub
 
@@ -826,15 +933,17 @@ MoveMonsterStep:
         Dim penRows As Integer() = {10, 10, 14, 14}
         Dim slotIdx As Integer = comboStep - 1
         Dim baseAddr As Integer = penRows(slotIdx) * 32 + penStartCols(slotIdx)
-
         If Not showScore Then
-            VdpWrite(baseAddr, New Byte() {&H0, &H20, &H1}, 3)
+            ' Once a pen has been scored, clearing its digits leaves that pen door CLOSED until death or new level!
+            If PenWasScored(comboStep) Then
+                VdpWrite(baseAddr, New Byte() {&H0, &H20, &H1}, 3)
+            End If
         Else
+            PenWasScored(comboStep) = True
             Dim leadTiles As Byte() = {&HE2, &HE3, &HE4, &HE5} ' 100, 200, 400, 800
             VdpWrite(baseAddr, New Byte() {leadTiles(slotIdx), &HE0, &HE1}, 3)
         End If
     End Sub
-
     ' =========================================================================
     ' 7. COLLISIONS, HUD & SPRITE ATTRIBUTE TABLE UPDATES
     ' =========================================================================
@@ -843,25 +952,23 @@ MoveMonsterStep:
             If Monsters(i).InPen Then Continue For
             If Math.Abs(PlayerX - Monsters(i).X) <= 5 AndAlso Math.Abs(PlayerY - Monsters(i).Y) <= 5 Then
                 If EnergizerTimer > 0 Then
-                    ' Capture vulnerable Hoonos -> send to center lair & show 100/200/400/800 in fixed pen order
                     GhostsEatenCombo += 1
                     Dim bonus As Integer = 100 * (1 << (GhostsEatenCombo - 1))
                     AddScore(bonus)
-                    PlaySoundList(SODEAT)
-
+                    If Not IsDemoMode Then PlaySoundList(SODEAT)
                     DrawPenScore(GhostsEatenCombo, True)
-
                     Dim lairSlotsX As Integer() = {109, 119, 129, 139}
                     Monsters(i).X = lairSlotsX(i)
                     Monsters(i).Y = 96
                     Monsters(i).InPen = True
                     Monsters(i).ExitingPen = False
                     Monsters(i).PenTimer = 120
+                    HitFreezeTimer = 21 ' Exact DELAYO (>10 = 16) + DELAYA (>05 = 5) ticks on Page 36
+                    Exit For
                 Else
-                    ' Munch Man caught -> Meltdown sequence
                     CurrentState = GameState.CaughtMeltdown
                     StateTimer = 90
-                    PlaySoundList(SNEND)
+                    If Not IsDemoMode Then PlaySoundList(SNEND)
                     Exit For
                 End If
             End If
@@ -869,36 +976,31 @@ MoveMonsterStep:
     End Sub
 
     Private Sub UpdateSpriteTable()
-        ' Update Munch Man directional pattern in >80..>82 (&H400)
-        Select Case CurrentDir
+        Select Case SavInc
             Case Direction.Left : VdpWrite(&H400, DPC2LT, 24)
             Case Direction.Up : VdpWrite(&H400, DPC2UP, 24)
             Case Direction.Down : VdpWrite(&H400, DPC2DN, 24)
             Case Else : VdpWrite(&H400, DPC2RT, 24)
         End Select
-
-        ' Sprite 0: Munch Man (0, 1, 2, 2 chomp cycle when moving)
         Dim chompSeq As Integer() = {0, 1, 2, 2}
-        Dim mouthFrame As Integer = If(CurrentDir = Direction.None, 0, chompSeq((AnimTick \ 3) Mod 4))
+        Dim mouthFrame As Integer = If(Not PlayerIsMoving, 0, chompSeq((AnimTick \ 3) Mod 4))
         VdpWrite(&H300, New Byte() {CByte(PlayerY - 1), CByte(PlayerX), CByte(&H80 + mouthFrame), &H3}, 4)
-
-        ' Sprites 1..4: Hoonos Monsters
-        Dim monFrame As Byte = CByte(&H98 + ((AnimTick \ 4) And 3))
+        Dim monFrame As Byte = CByte(&H98 + ((AnimTick \ 4) And 7))
         For i As Integer = 0 To 3
             Dim col As Byte = Monsters(i).BaseColor
-            If EnergizerTimer > 0 AndAlso Not Monsters(i).InPen Then
-                If EnergizerTimer < 120 AndAlso ((AnimTick \ 6) Mod 2) = 0 Then
-                    col = Monsters(i).BaseColor ' Flash warning
+            If EnergizerTimer > 0 Then
+                If EnergizerTimer <= EnergizerWarnTicks Then
+                    ' Toggle Black <-> Original Color across FLHCNT (>01F4 = 500 -> ~9 ticks per half-cycle)
+                    Dim showOriginal As Boolean = (((EnergizerTimer \ 9) Mod 2) = 0)
+                    col = If(showOriginal, Monsters(i).BaseColor, CByte(&H1))
                 Else
-                    col = &H1 ' Vulnerable Black
+                    col = &H1
                 End If
             End If
             VdpWrite(&H304 + i * 4, New Byte() {CByte(Monsters(i).Y - 1), CByte(Monsters(i).X), monFrame, col}, 4)
         Next
-        ' Sprite terminator (>D0)
         VdpWriteByte(&H314, &HD0)
     End Sub
-
     Private Sub AddScore(points As Integer)
         Score += points
         If Score > HighScore Then HighScore = Score
@@ -907,9 +1009,10 @@ MoveMonsterStep:
 
     Private Sub DrawHud()
         VdpFill(0, &H20, 64)
-        Dim labelText As String = If(IsDemoMode, "DEMO SCORE", "YOUR SCORE")
+        Dim labelText As String = If(IsDemoMode, "DEMO SCORE", If(IsTestScoreMode, "TEST SCORE", "YOUR SCORE"))
+        Dim displayScreen As Integer = ((ScreenLevel - 1) Mod 20) + 1
         Dim row0 As String = String.Format("   HIGH SCORE <{0:D6}>", HighScore)
-        Dim row1 As String = String.Format("{0:D2} {1} <{2:D6}>", ScreenLevel, labelText, Score)
+        Dim row1 As String = String.Format("{0:D2} {1} <{2:D6}>", displayScreen, labelText, Score)
         For i As Integer = 0 To row0.Length - 1
             VdpWriteByte(i, CByte(AscW(row0(i))))
         Next
@@ -923,7 +1026,7 @@ MoveMonsterStep:
     End Sub
 
     Private Sub ChooseDemoAutopilotDirection(col As Integer, row As Integer, mask As Byte)
-        Dim opp As Direction = GetOppositeDir(CurrentDir)
+        Dim opp As Direction = GetOppositeDir(SavInc)
         Dim validDirs As New List(Of Direction)(4)
         For Each d As Direction In New Direction() {Direction.Up, Direction.Left, Direction.Down, Direction.Right}
             If CanMoveInDir(mask, d) Then validDirs.Add(d)
